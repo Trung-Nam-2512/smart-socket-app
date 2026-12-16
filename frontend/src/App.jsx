@@ -1,87 +1,226 @@
-// src/App.jsx
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import apiService from './services/api';
+import webSocketService from './services/websocket';
 
-// 1. Layouts
-import MainLayout from './components/layout/MainLayout';
+const CONTROL_TOPIC = 'home/s3/cmd';
+const STATUS_TOPIC = 'home/s3/status';
+const STALE_MS = 12000;
 
-// 2. Auth Pages (Các trang bạn vừa làm)
-import Intro from './pages/auth/Intro';
-import Login from './pages/auth/Login';
-import Register from './pages/auth/Register';
-import ForgotPassword from './pages/auth/ForgotPassword';
-import VerifyCode from './pages/auth/VerifyCode';
-import AuthSuccess from './pages/auth/AuthSuccess';
-import ResetPassword from './pages/auth/ResetPassword';
+function formatNumber(value, digits) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return number.toLocaleString('vi-VN', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+}
 
-// 3. App Pages (Các trang chức năng bên trong)
-import Spaces from './pages/Spaces';
-import Rooms from './pages/Rooms';
-import Statistics from './pages/Statistics';
-import Settings from './pages/Settings';
-import Devices from './pages/Devices';
-import DeviceDetail from './pages/DeviceDetails';
-import Members from './pages/Members';
+function ageLabel(updatedAt) {
+  if (!updatedAt) return 'Chưa có số đo';
+  const seconds = Math.max(0, Math.round((Date.now() - updatedAt) / 1000));
+  if (seconds < 5) return 'Vừa cập nhật';
+  if (seconds < 60) return `Cập nhật ${seconds} giây trước`;
+  return `Cập nhật ${Math.floor(seconds / 60)} phút trước`;
+}
 
-function App() {
-  // Trạng thái đăng nhập giả lập. 
-  // Để test luồng Login -> Dashboard, bạn có thể thử sửa thành false.
-  const isAuthenticated = true; 
+function outletIsOn(relay) {
+  return Number(relay) === 0;
+}
 
+function applyReading(reading, setReading) {
+  setReading({
+    on: outletIsOn(reading.relay),
+    volt: reading.volt,
+    curr: reading.curr,
+    pwr: reading.pwr,
+    updatedAt: Date.now(),
+  });
+}
+
+function SocketScreen() {
+  const [controlId, setControlId] = useState(null);
+  const [reading, setReading] = useState({
+    on: false,
+    volt: null,
+    curr: null,
+    pwr: null,
+    updatedAt: 0,
+  });
+  const [link, setLink] = useState('connecting');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const [, setClock] = useState(0);
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function resolveControl() {
+      try {
+        const found = await apiService.getDeviceByTopic(CONTROL_TOPIC);
+        if (cancelled) return;
+        if (found.found) {
+          setControlId(found.deviceId);
+          return;
+        }
+        const created = await apiService.createDevice({
+          name: 'Smart Socket',
+          topic: CONTROL_TOPIC,
+        });
+        if (!cancelled) setControlId(created.id);
+      } catch {
+        if (!cancelled) setError('Không kết nối được máy chủ.');
+      }
+    }
+
+    resolveControl();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let unsubscribe = () => {};
+    let stopped = false;
+
+    function takeStatus(message) {
+      if (!message || message.topic !== STATUS_TOPIC) return;
+      let payload = message.payload;
+      if (typeof payload === 'string') {
+        try {
+          payload = JSON.parse(payload);
+        } catch {
+          return;
+        }
+      }
+      if (!payload || payload.relay === undefined) return;
+      applyReading(
+        {
+          relay: payload.relay,
+          volt: payload.volt,
+          curr: payload.curr,
+          pwr: payload.pwr,
+        },
+        setReading,
+      );
+      setLink('live');
+    }
+
+    webSocketService
+      .connect()
+      .then(() => {
+        if (stopped) return;
+        unsubscribe = webSocketService.subscribe('/topic/sensor', takeStatus);
+      })
+      .catch(() => {
+        if (!stopped) setLink('offline');
+      });
+
+    return () => {
+      stopped = true;
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClock((value) => value + 1);
+      if (!readingRef.current.updatedAt) return;
+      if (Date.now() - readingRef.current.updatedAt > STALE_MS) {
+        setLink('offline');
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!error) return undefined;
+    const timer = setTimeout(() => setError(''), 4000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
+  async function togglePower() {
+    if (!controlId || pending) return;
+    const nextOn = !reading.on;
+    setPending(true);
+    setError('');
+    setReading((current) => ({ ...current, on: nextOn }));
+    try {
+      const result = await apiService.controlDevice(controlId, nextOn ? '0' : '1');
+      if (String(result).includes('not found')) {
+        throw new Error('missing');
+      }
+    } catch {
+      setReading((current) => ({ ...current, on: !nextOn }));
+      setError('Lệnh chưa tới thiết bị. Chạm lại.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const liveClass = link === 'live' ? 'is-live' : link === 'offline' ? 'is-offline' : '';
+  const liveText = link === 'live' ? 'Đang nhận tín hiệu' : link === 'offline' ? 'Mất tín hiệu' : 'Đang nối';
+
+  return (
+    <main className="stage">
+      <section className={reading.on ? 'phone is-on' : 'phone'}>
+        <header className="top">
+          <div className={`live ${liveClass}`}>
+            <i className="dot" />
+            {liveText}
+          </div>
+        </header>
+
+        {error ? <p className="banner">{error}</p> : null}
+
+        <div className="hero">
+          <p className="state">{pending ? 'Đang gửi' : reading.on ? 'Đang cấp điện' : 'Đang cắt điện'}</p>
+          <button
+            className="power"
+            type="button"
+            aria-pressed={reading.on}
+            aria-label={reading.on ? 'Tắt nguồn' : 'Bật nguồn'}
+            disabled={!controlId || pending}
+            onClick={togglePower}
+          >
+            <span className="power-core">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3.2v7.2" />
+                <path d="M7.1 6.4a7 7 0 1 0 9.8 0" />
+              </svg>
+            </span>
+          </button>
+          <p className="hint">{reading.on ? 'Chạm để ngắt' : 'Chạm để cấp điện'}</p>
+        </div>
+
+        <section className="metrics" aria-label="Số đo điện">
+          <div className="metric">
+            <b>{formatNumber(reading.volt, 0)}<small>V</small></b>
+            <span>Điện áp</span>
+          </div>
+          <div className="metric">
+            <b>{formatNumber(reading.curr, 3)}<small>A</small></b>
+            <span>Dòng điện</span>
+          </div>
+          <div className="metric">
+            <b>{formatNumber(reading.pwr, 0)}<small>W</small></b>
+            <span>Công suất</span>
+          </div>
+        </section>
+        <p className="foot">{ageLabel(reading.updatedAt)}</p>
+      </section>
+    </main>
+  );
+}
+
+export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        {/* --- KHU VỰC PUBLIC (AUTHENTICATION) --- */}
-        {/* Không dùng MainLayout, full màn hình trắng */}
-        <Route path="/" element={<Intro />} />
-        <Route path="/login" element={<Login />} />
-        <Route path="/register" element={<Register />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/verify-code" element={<VerifyCode />} />
-        <Route path="/auth-success" element={<AuthSuccess />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
-
-        {/* --- KHU VỰC PROTECTED (APP DASHBOARD) --- */}
-        {/* Chỉ truy cập được khi đã đăng nhập */}
-        <Route 
-          path="/app/*" 
-          element={
-            isAuthenticated ? (
-              <MainLayout>
-                <Routes>
-                  {/* Mặc định vào Spaces */}
-                  <Route index element={<Navigate to="spaces" replace />} />
-                  
-                  <Route path="spaces" element={<Spaces />} />
-                  <Route path="rooms" element={<Rooms />} /> 
-                  
-                  {/* Devices & Detail */}
-                  <Route path="devices" element={<Devices />} />
-                  <Route path="devices/:deviceId" element={<DeviceDetail />} />
-
-                  {/* Members */}
-                  <Route path="members" element={<Members />} /> 
-
-                  {/* Stats & Settings */}
-                  <Route path="statistics" element={<Statistics />} />
-                  <Route path="settings" element={<Settings />} />
-
-                  {/* Nếu gõ link sai trong /app/... thì về spaces */}
-                  <Route path="*" element={<Navigate to="spaces" replace />} />
-                </Routes>
-              </MainLayout>
-            ) : (
-              // Nếu chưa đăng nhập mà cố vào /app, đá về Login
-              <Navigate to="/login" replace />
-            )
-          } 
-        />
-
-        {/* Catch-all: Gõ link bậy ở ngoài root thì về Intro */}
-        <Route path="*" element={<Navigate to="/" replace />} />
+        <Route path="*" element={<SocketScreen />} />
       </Routes>
     </BrowserRouter>
   );
 }
-
-export default App;
