@@ -62,6 +62,10 @@ public class MqttConfig {
             options.setUserName(username);
         if (password != null && !password.isEmpty())
             options.setPassword(password.toCharArray());
+        // Paho tự nối lại sau keepalive timeout. Spring 6.1 không tự reconnect
+        // trong connectionLost; thiếu cờ này thì subscriber im đến khi restart.
+        options.setAutomaticReconnect(true);
+        options.setMaxReconnectDelay(10_000);
         factory.setConnectionOptions(options);
         return factory;
     }
