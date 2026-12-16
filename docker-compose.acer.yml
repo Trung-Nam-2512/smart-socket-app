@@ -34,6 +34,7 @@ services:
       MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smartsocket-acer}
       MQTT_USERNAME: ${MQTT_USERNAME:?set MQTT_USERNAME in .env}
       MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
+      SOCKET_AGENT_API_KEY: ${SOCKET_AGENT_API_KEY:?set SOCKET_AGENT_API_KEY in .env}
       SERVER_PORT: 1446
       SPRING_APPLICATION_NAME: lap306
       JAVA_OPTS: "-Xms256m -Xmx512m -XX:+UseG1GC -Djava.security.egd=file:/dev/./urandom"
