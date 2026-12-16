@@ -1,0 +1,64 @@
+# acer-nitro: host port 127.0.0.1:1446, Cloudflare tunnel smartsocket.nguyentrungnam.com
+# Postgres stays on the compose network only. Secrets live in .env (chmod 600), not in git.
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: smartsocket-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-IoT}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - smartsocket-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: smartsocket-app
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-IoT}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      MQTT_BROKER_URL: ${MQTT_BROKER_URL:?set MQTT_BROKER_URL in .env}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-smartsocket-acer}
+      MQTT_USERNAME: ${MQTT_USERNAME:?set MQTT_USERNAME in .env}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?set MQTT_PASSWORD in .env}
+      SERVER_PORT: 1446
+      SPRING_APPLICATION_NAME: lap306
+      JAVA_OPTS: "-Xms256m -Xmx512m -XX:+UseG1GC -Djava.security.egd=file:/dev/./urandom"
+    ports:
+      - "127.0.0.1:1446:1446"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - smartsocket-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:1446/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+
+volumes:
+  postgres_data:
+
+networks:
+  smartsocket-net:
+    name: smartsocket-net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.89.40.0/24
